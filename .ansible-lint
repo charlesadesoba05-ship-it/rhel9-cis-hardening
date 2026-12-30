@@ -1,0 +1,7 @@
+---
+profile: production
+exclude_paths:
+  - .github/
+  - reports/
+  - .vagrant/
+# The role is called "cis", so every role variable starts with cis_.
