@@ -1,0 +1,8 @@
+# Real inventories and generated reports stay out of git
+inventory/hosts.ini
+reports/*
+!reports/.gitkeep
+.vagrant/
+*.retry
+__pycache__/
+.venv/
