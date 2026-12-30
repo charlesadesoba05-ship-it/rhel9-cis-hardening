@@ -1,0 +1,72 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install tools and collections
+        run: |
+          python -m pip install -r requirements-dev.txt
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: yamllint
+        run: yamllint .
+
+      - name: ansible-lint (production profile)
+        run: ansible-lint
+
+      - name: Playbook syntax check
+        run: ansible-playbook -i localhost, site.yml --syntax-check
+
+  report-plugin:
+    name: Report plugin on ansible-core ${{ matrix.ansible-core }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 2.15 is close to what RHEL 9 ships in AppStream.
+          - { ansible-core: "2.15.*", python: "3.11" }
+          - { ansible-core: "2.18.*", python: "3.12" }
+          - { ansible-core: "2.22.*", python: "3.13" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install ansible-core
+        env:
+          ANSIBLE_CORE: ${{ matrix.ansible-core }}
+        run: python -m pip install "ansible-core==${ANSIBLE_CORE}"
+
+      - name: Run the report test (check mode, then apply)
+        run: bash tests/run_report_test.sh
