@@ -1,0 +1,53 @@
+---
+# Shared by 1.1.1.x and 3.2.x. Expects cis_modules (a list of
+# { cis_id, cis_title, module, level }). Each loop item carries its own
+# control ID, so the report lists every module on its own line.
+
+- name: Read the loaded kernel modules
+  ansible.builtin.slurp:
+    src: /proc/modules
+  register: cis_proc_modules
+  failed_when: false
+
+- name: Make the list of loaded modules
+  ansible.builtin.set_fact:
+    cis_loaded_modules: "{{ (cis_proc_modules.content | default('') | b64decode).splitlines() | map('split') | map('first') | list }}"
+
+- name: Make sure /etc/modprobe.d exists
+  ansible.builtin.file:
+    path: /etc/modprobe.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Kernel modules | Block loading with modprobe
+  ansible.builtin.copy:
+    dest: "/etc/modprobe.d/cis-{{ item.module }}.conf"
+    content: |
+      # Managed by Ansible (CIS {{ item.cis_id }})
+      install {{ item.module }} /bin/false
+      blacklist {{ item.module }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ cis_modules }}"
+  loop_control:
+    label: "{{ item.cis_id }} {{ item.module }}"
+  when: cis_level | int >= item.level | int
+
+# A module that is in use (overlay on a container host, for example) can not
+# be unloaded. That is reported for review and the run carries on.
+- name: Kernel modules | Unload the module if it is loaded
+  ansible.builtin.command: "modprobe -r {{ item.module }}"
+  loop: "{{ cis_modules }}"
+  loop_control:
+    label: "{{ item.cis_id }} {{ item.module }}"
+  when:
+    - cis_level | int >= item.level | int
+    - item.module | replace('-', '_') in cis_loaded_modules
+  register: cis_module_unload
+  changed_when: true
+  ignore_errors: true
+  vars:
+    cis_skip_means_pass: true

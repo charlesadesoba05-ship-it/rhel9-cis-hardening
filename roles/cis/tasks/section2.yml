@@ -1,0 +1,173 @@
+---
+# ===================================================== 2.1 services not in use
+# Default action is "mask": the unit is stopped, disabled and masked, so it
+# can not start again, but the package stays and it is easy to undo with
+# systemctl unmask. Set cis_service_action: remove to uninstall instead.
+- name: Services | Stop, disable and mask units that are not needed
+  ansible.builtin.systemd_service:
+    name: "{{ item.1 }}"
+    state: stopped
+    enabled: false
+    masked: true
+  loop: "{{ cis_unneeded_services | subelements('units') }}"
+  loop_control:
+    label: "{{ item.0.cis_id }} {{ item.1 }}"
+  when:
+    - cis_level | int >= item.0.level | int
+    - cis_service_action == 'mask'
+    - item.0.cis_id not in cis_services_keep and (item.0.packages | intersect(cis_services_keep) | length == 0)
+    - item.1 in cis_existing_units
+  vars:
+    cis_skip_means_pass: true
+
+- name: Services | Remove packages that are not needed
+  ansible.builtin.dnf:
+    name: "{{ item.packages }}"
+    state: absent
+  loop: "{{ cis_unneeded_services }}"
+  loop_control:
+    label: "{{ item.cis_id }} {{ item.packages | join(', ') }}"
+  when:
+    - cis_level | int >= item.level | int
+    - cis_service_action == 'remove'
+    - item.cis_id not in cis_services_keep and (item.packages | intersect(cis_services_keep) | length == 0)
+
+- name: "2.1.19 | Ensure mail transfer agents are configured for local-only mode"
+  ansible.builtin.lineinfile:
+    path: /etc/postfix/main.cf
+    regexp: '^\s*inet_interfaces\s*='
+    line: inet_interfaces = loopback-only
+  when: "'postfix.service' in cis_existing_units"
+  notify: cis restart postfix
+  vars:
+    cis_skip_means_pass: true
+
+# ===================================================== 2.2 clients
+- name: Clients | Remove client packages that are not needed
+  ansible.builtin.dnf:
+    name: "{{ item.packages }}"
+    state: absent
+  loop: "{{ cis_unneeded_clients }}"
+  loop_control:
+    label: "{{ item.cis_id }} {{ item.packages | join(', ') }}"
+  when: cis_level | int >= item.level | int
+
+# ===================================================== 2.3 time sync
+- name: "2.3.1 | Ensure time synchronization is in use | Install chrony"
+  ansible.builtin.dnf:
+    name: chrony
+    state: present
+
+- name: "2.3.1 | Ensure time synchronization is in use | Start chronyd"
+  ansible.builtin.systemd_service:
+    name: chronyd
+    enabled: true
+    state: started
+  when: not ansible_check_mode or 'chronyd.service' in cis_existing_units
+
+- name: Look for time servers in chrony.conf
+  ansible.builtin.command: grep -Eq '^\s*(server|pool)\s+\S+' /etc/chrony.conf
+  register: cis_chrony_servers
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "2.3.2 | AUDIT | Ensure chrony is configured"
+  ansible.builtin.assert:
+    that: cis_chrony_servers.rc == 0
+    fail_msg: "No server or pool line found in /etc/chrony.conf. Add your NTP servers."
+    quiet: true
+  register: cis_audit_chrony
+  ignore_errors: true
+
+- name: Look for chronyd startup options
+  ansible.builtin.stat:
+    path: /etc/sysconfig/chronyd
+  register: cis_chronyd_sysconfig
+
+- name: "2.3.3 | Ensure chrony is not run as the root user"
+  ansible.builtin.replace:
+    path: /etc/sysconfig/chronyd
+    regexp: '\s*-u\s+root\b'
+    replace: ""
+  when: cis_chronyd_sysconfig.stat.exists
+  notify: cis restart chronyd
+
+# ===================================================== 2.4 cron and at
+- name: "2.4.1.1 | Ensure cron daemon is enabled and active | Install cronie"
+  ansible.builtin.dnf:
+    name: cronie
+    state: present
+
+- name: "2.4.1.1 | Ensure cron daemon is enabled and active | Start crond"
+  ansible.builtin.systemd_service:
+    name: crond
+    enabled: true
+    state: started
+  when: not ansible_check_mode or 'crond.service' in cis_existing_units
+
+- name: Look for cron files and folders
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop: "{{ cis_cron_paths }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: cis_cron_stat
+
+- name: Cron | Restrict access to cron files and folders
+  ansible.builtin.file:
+    path: "{{ item.item.path }}"
+    owner: root
+    group: root
+    mode: "og-rwx"
+  loop: "{{ cis_cron_stat.results }}"
+  loop_control:
+    label: "{{ item.item.cis_id }} {{ item.item.path }}"
+  when: item.stat.exists
+  vars:
+    cis_skip_means_pass: true
+
+- name: "2.4.1.9 | Ensure access to crontab is configured | cron.allow"
+  ansible.builtin.copy:
+    dest: /etc/cron.allow
+    content: "{{ (['root'] + cis_cron_allow_users) | unique | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0640"
+
+- name: Look for cron.deny and at.deny
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/etc/cron.deny, /etc/at.deny]
+  register: cis_deny_files
+
+- name: "2.4.1.9 | Ensure access to crontab is configured | cron.deny"
+  ansible.builtin.file:
+    path: /etc/cron.deny
+    owner: root
+    group: root
+    mode: "u-x,g-wx,o-rwx"
+  when: cis_deny_files.results[0].stat.exists
+  vars:
+    cis_skip_means_pass: true
+
+- name: "2.4.2.1 | Ensure access to at is configured | at.allow"
+  ansible.builtin.copy:
+    dest: /etc/at.allow
+    content: "{{ (['root'] + cis_at_allow_users) | unique | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0640"
+  when: "'atd.service' in cis_existing_units"
+  vars:
+    cis_skip_means_pass: true
+
+- name: "2.4.2.1 | Ensure access to at is configured | at.deny"
+  ansible.builtin.file:
+    path: /etc/at.deny
+    owner: root
+    group: root
+    mode: "u-x,g-wx,o-rwx"
+  when: cis_deny_files.results[1].stat.exists
+  vars:
+    cis_skip_means_pass: true

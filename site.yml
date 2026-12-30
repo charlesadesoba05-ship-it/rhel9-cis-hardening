@@ -1,0 +1,10 @@
+---
+# Audit first (nothing changes):   ansible-playbook site.yml --check --diff
+# Then apply:                      ansible-playbook site.yml --diff
+# Reports are written to reports/<host>/latest.md
+- name: Harden RHEL 9 hosts against the CIS benchmark
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - role: cis

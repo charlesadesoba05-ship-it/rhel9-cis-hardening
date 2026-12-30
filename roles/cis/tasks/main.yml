@@ -1,0 +1,102 @@
+---
+- name: Check that this is a RHEL 9 family system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'RedHat'
+      - ansible_facts.distribution_major_version == '9'
+    fail_msg: >-
+      This role supports RHEL 9 and rebuilds such as Rocky Linux 9 and AlmaLinux 9.
+      Found {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}.
+    quiet: true
+  tags: [always]
+
+- name: Find out which user Ansible logs in as
+  ansible.builtin.command: whoami
+  become: false
+  register: cis_login_user
+  changed_when: false
+  check_mode: false
+  tags: [always]
+
+- name: Stop before PermitRootLogin locks Ansible out
+  ansible.builtin.assert:
+    that: >-
+      cis_login_user.stdout != 'root'
+      or cis_ssh_permit_root_login != 'no'
+      or not (cis_section_5 | bool)
+      or ansible_connection | default('ssh') in cis_non_ssh_connections
+      or cis_allow_root_ssh_lockout | bool
+    fail_msg: >-
+      Ansible logs in as root, and this run would set PermitRootLogin no.
+      Log in with a normal user that has sudo, or set cis_allow_root_ssh_lockout: true
+      if you have another way in.
+    quiet: true
+  vars:
+    cis_non_ssh_connections: [local, chroot, community.general.chroot, docker, community.docker.docker, podman, containers.podman.podman]
+  tags: [always]
+
+- name: Check the SSH login user is in an allowed group
+  ansible.builtin.command: "id -Gn {{ cis_login_user.stdout }}"
+  become: false
+  register: cis_login_groups
+  changed_when: false
+  check_mode: false
+  when: cis_ssh_allow_groups | length > 0
+  tags: [always]
+
+- name: Stop before AllowGroups locks Ansible out
+  ansible.builtin.assert:
+    that: cis_login_groups.stdout.split() | intersect(cis_ssh_allow_groups) | length > 0
+    fail_msg: >-
+      {{ cis_login_user.stdout }} is not in any of {{ cis_ssh_allow_groups }}.
+      Add the user to one of those groups first.
+    quiet: true
+  when: cis_ssh_allow_groups | length > 0
+  tags: [always]
+
+- name: List the systemd units on this host
+  ansible.builtin.command: systemctl list-unit-files --type=service --type=socket --type=path --no-legend --no-pager # noqa: command-instead-of-module
+  register: cis_unit_files
+  changed_when: false
+  check_mode: false
+  tags: [always]
+
+- name: Remember which units exist
+  ansible.builtin.set_fact:
+    cis_existing_units: "{{ cis_unit_files.stdout_lines | map('split') | map('first') | list }}"
+  tags: [always]
+
+- name: Section 1 - Initial setup
+  ansible.builtin.import_tasks: section1.yml
+  when: cis_section_1 | bool
+  tags: [section1]
+
+- name: Section 2 - Services
+  ansible.builtin.import_tasks: section2.yml
+  when: cis_section_2 | bool
+  tags: [section2]
+
+- name: Section 3 - Network
+  ansible.builtin.import_tasks: section3.yml
+  when: cis_section_3 | bool
+  tags: [section3]
+
+- name: Section 4 - Host based firewall
+  ansible.builtin.import_tasks: section4.yml
+  when: cis_section_4 | bool
+  tags: [section4]
+
+- name: Section 5 - Access, authentication and authorization
+  ansible.builtin.import_tasks: section5.yml
+  when: cis_section_5 | bool
+  tags: [section5]
+
+- name: Section 6 - Logging and auditing
+  ansible.builtin.import_tasks: section6.yml
+  when: cis_section_6 | bool
+  tags: [section6]
+
+- name: Section 7 - System maintenance
+  ansible.builtin.import_tasks: section7.yml
+  when: cis_section_7 | bool
+  tags: [section7]

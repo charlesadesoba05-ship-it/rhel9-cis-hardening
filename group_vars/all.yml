@@ -1,0 +1,16 @@
+---
+# Site settings. Every option, with comments, is in roles/cis/defaults/main.yml.
+# Copy what you need to change here, or into host_vars/<host>.yml.
+
+# 1 = Level 1 Server, 2 = Level 1 + Level 2 Server
+cis_level: 1
+
+# Keep services this host really needs, by control ID or package name.
+# cis_services_keep: ["2.1.18"]        # web server
+
+# Open these before section 4 starts firewalld.
+cis_firewall_allowed_services: [ssh]
+# cis_firewall_allowed_ports: ["443/tcp"]
+
+# Groups allowed to log in over SSH. The Ansible login user must be in one.
+# cis_ssh_allow_groups: [wheel]

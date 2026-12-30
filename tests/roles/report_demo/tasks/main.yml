@@ -1,0 +1,75 @@
+---
+- name: Create the scratch folder
+  ansible.builtin.file:
+    path: "{{ cis_test_dir }}"
+    state: directory
+    mode: "0700"
+  check_mode: false
+
+- name: "9.1.1 | Ensure demo setting is present"
+  ansible.builtin.lineinfile:
+    path: "{{ cis_test_dir }}/demo.conf"
+    line: "demo_setting = yes"
+    create: true
+    mode: "0600"
+
+- name: Create a file that is already correct
+  ansible.builtin.copy:
+    dest: "{{ cis_test_dir }}/good.conf"
+    content: "good = yes\n"
+    mode: "0600"
+  check_mode: false
+
+- name: "9.1.2 | Ensure good file is already compliant"
+  ansible.builtin.lineinfile:
+    path: "{{ cis_test_dir }}/good.conf"
+    line: "good = yes"
+
+- name: "9.2.x | Ensure loop items are set"
+  ansible.builtin.lineinfile:
+    path: "{{ cis_test_dir }}/items.conf"
+    line: "{{ item.key }} = 1"
+    create: true
+    mode: "0600"
+  loop: "{{ cis_test_items }}"
+  loop_control:
+    label: "{{ item.cis_id }} {{ item.key }}"
+  when: cis_level | int >= item.level | int
+
+- name: "9.3.1 | AUDIT | Ensure a failing check is flagged for review"
+  ansible.builtin.assert:
+    that: false
+    fail_msg: "Found 2 problems: user1, user2"
+    quiet: true
+  register: report_demo_audit_fail
+  ignore_errors: true
+
+- name: "9.3.2 | AUDIT | Ensure a passing check shows as pass"
+  ansible.builtin.assert:
+    that: true
+    quiet: true
+
+- name: "9.4.1 | Ensure a fix that is not needed shows as pass"
+  ansible.builtin.command: /bin/true
+  when: cis_test_needs_fix | default(false) | bool
+  changed_when: true
+  vars:
+    cis_skip_means_pass: true
+
+- name: "9.4.2 | Ensure a needed command fix is reported"
+  ansible.builtin.command: /bin/true
+  when: not (cis_test_already_fixed | default(false) | bool)
+  changed_when: true
+  vars:
+    cis_skip_means_pass: true
+
+- name: "9.5.1, 9.5.2 | Ensure one task can cover two controls"
+  ansible.builtin.file:
+    path: "{{ cis_test_dir }}/demo.conf"
+    mode: "0640"
+  when: not ansible_check_mode
+
+- name: "9.6.1 | Ensure a level 2 task is skipped at level 1"
+  ansible.builtin.command: /bin/true
+  when: cis_level | int >= 2
+  changed_when: false

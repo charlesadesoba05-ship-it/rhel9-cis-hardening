@@ -1,0 +1,84 @@
+---
+# Order matters here: the allowed services are added before firewalld is
+# started, so SSH stays open the whole time.
+
+- name: "4.1.1 | Ensure firewalld is installed"
+  ansible.builtin.dnf:
+    name: firewalld
+    state: present
+
+- name: Refresh the list of systemd units
+  ansible.builtin.command: systemctl list-unit-files --type=service --no-legend --no-pager # noqa: command-instead-of-module
+  register: cis_unit_files_fw
+  changed_when: false
+  check_mode: false
+
+- name: Note which firewall units exist
+  ansible.builtin.set_fact:
+    cis_fw_units: "{{ cis_unit_files_fw.stdout_lines | map('split') | map('first') | list }}"
+
+- name: "4.1.9 | Ensure conflicting firewall utilities are not in use with firewalld"
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+    masked: true
+  loop: [iptables.service, ip6tables.service, nftables.service]
+  when: item in cis_fw_units
+  vars:
+    cis_skip_means_pass: true
+
+- name: Check if firewalld is running
+  ansible.builtin.command: systemctl is-active firewalld # noqa: command-instead-of-module
+  register: cis_firewalld_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "4.1.7 | Ensure firewalld services and ports are configured | Allowed services"
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    permanent: true
+    immediate: "{{ cis_firewalld_active.stdout == 'active' }}"
+    offline: "{{ cis_firewalld_active.stdout != 'active' }}"
+    state: enabled
+  loop: "{{ cis_firewall_allowed_services }}"
+  when: "'firewalld.service' in cis_fw_units"
+
+- name: "4.1.7 | Ensure firewalld services and ports are configured | Allowed ports"
+  ansible.posix.firewalld:
+    port: "{{ item }}"
+    permanent: true
+    immediate: "{{ cis_firewalld_active.stdout == 'active' }}"
+    offline: "{{ cis_firewalld_active.stdout != 'active' }}"
+    state: enabled
+  loop: "{{ cis_firewall_allowed_ports }}"
+  when: "'firewalld.service' in cis_fw_units"
+
+- name: "4.1.3 | Ensure firewalld.service is configured"
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+    masked: false
+  when: "'firewalld.service' in cis_fw_units"
+
+- name: List the services firewalld allows
+  ansible.builtin.command: firewall-cmd --permanent --list-services
+  register: cis_fw_services
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: "4.1.7 | AUDIT | Ensure firewalld services and ports are configured | No extra services"
+  ansible.builtin.assert:
+    that: cis_fw_services.stdout.split() | difference(cis_firewall_allowed_services) | length == 0
+    fail_msg: >-
+      firewalld allows services that are not in cis_firewall_allowed_services:
+      {{ cis_fw_services.stdout.split() | difference(cis_firewall_allowed_services) | join(', ') }}.
+      Remove them, or add them to the list if this host needs them.
+    quiet: true
+  register: cis_audit_fw_services
+  ignore_errors: true
+  when: not ansible_check_mode

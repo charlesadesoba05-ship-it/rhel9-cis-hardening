@@ -1,0 +1,7 @@
+# Copy this file to inventory/hosts.ini and put your own hosts in it.
+# inventory/hosts.ini is ignored by git so real host names stay private.
+
+[rhel9]
+web01.example.internal ansible_user=admin
+db01.example.internal  ansible_user=admin
+

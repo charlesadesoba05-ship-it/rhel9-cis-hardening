@@ -1,0 +1,18 @@
+---
+# Runs on any Linux box (no RHEL needed) to test the cis_report callback.
+# tests/run_report_test.sh runs it once in check mode and once for real,
+# then tests/check_report.py compares the reports with what we expect.
+- name: Exercise every result type the report knows about
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    cis_level: 1
+    cis_test_dir: "{{ lookup('ansible.builtin.env', 'CIS_TEST_DIR') }}"
+    cis_test_items:
+      - { cis_id: "9.2.1", cis_title: "Ensure level 1 item is set", key: alpha, level: 1 }
+      - { cis_id: "9.2.2", cis_title: "Ensure level 2 item is set", key: beta, level: 2 }
+  roles:
+    # Run through a role so task names get the "role : " prefix, like the real role.
+    - role: report_demo

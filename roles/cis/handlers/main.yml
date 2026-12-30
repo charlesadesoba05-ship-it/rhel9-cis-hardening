@@ -1,0 +1,79 @@
+---
+- name: Note that a reboot is needed
+  ansible.builtin.debug:
+    msg: >-
+      Some changes (kernel boot options, SELinux mode or crypto policy) need a reboot.
+      {{ 'Rebooting now.' if cis_allow_reboot | bool else 'Set cis_allow_reboot: true or reboot this host yourself.' }}
+  listen: cis reboot needed
+
+- name: Reboot the host
+  ansible.builtin.reboot:
+    reboot_timeout: 900
+  when: cis_allow_reboot | bool
+  listen: cis reboot needed
+
+- name: Restart postfix
+  ansible.builtin.systemd_service:
+    name: postfix
+    state: restarted
+  listen: cis restart postfix
+
+- name: Restart chronyd
+  ansible.builtin.systemd_service:
+    name: chronyd
+    state: restarted
+  listen: cis restart chronyd
+
+- name: Flush the routing cache
+  ansible.builtin.command: "sysctl -w {{ item }}"
+  loop:
+    - net.ipv4.route.flush=1
+    - net.ipv6.route.flush=1
+  changed_when: true
+  failed_when: false
+  listen: cis flush routes
+
+- name: Check the full sshd config before reloading
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+  listen: cis reload sshd
+
+- name: Reload sshd
+  ansible.builtin.systemd_service:
+    name: sshd
+    state: reloaded
+  listen: cis reload sshd
+
+- name: Apply authselect changes
+  ansible.builtin.command: authselect apply-changes
+  changed_when: true
+  listen: cis apply authselect changes
+
+- name: Restart journald
+  ansible.builtin.systemd_service:
+    name: systemd-journald
+    state: restarted
+  listen: cis restart journald
+
+- name: Restart rsyslog
+  ansible.builtin.systemd_service:
+    name: rsyslog
+    state: restarted
+  listen: cis restart rsyslog
+
+# auditd refuses "systemctl restart", so send it a reload signal instead.
+- name: Reload auditd
+  ansible.builtin.command: /usr/sbin/auditctl --signal reload
+  changed_when: true
+  listen: cis reload auditd
+
+# When -e 2 is already active the kernel refuses new rules until a reboot.
+# That is expected, so it is not treated as a failure.
+- name: Load audit rules
+  ansible.builtin.command: /usr/sbin/augenrules --load
+  register: cis_augenrules_load
+  changed_when: true
+  failed_when:
+    - cis_augenrules_load.rc != 0
+    - "'immutable' not in (cis_augenrules_load.stdout ~ cis_augenrules_load.stderr)"
+  listen: cis load audit rules

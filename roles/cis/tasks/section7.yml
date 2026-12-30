@@ -1,0 +1,116 @@
+---
+# ===================================================== 7.1 file permissions
+# Symbolic modes only take bits away, so a file that is already stricter
+# than CIS asks for is never loosened.
+- name: Look for system account files
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop: "{{ cis_system_files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: cis_system_file_stat
+
+- name: Files | Restrict access to account files
+  ansible.builtin.file:
+    path: "{{ item.item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.item.mode }}"
+  loop: "{{ cis_system_file_stat.results }}"
+  loop_control:
+    label: "{{ item.item.cis_id }} {{ item.item.path }}"
+  when: item.stat.exists
+  vars:
+    # A missing backup file such as /etc/shadow- has nothing to fix.
+    cis_skip_means_pass: true
+
+- name: Scan local filesystems for loose permissions and unowned files
+  ansible.builtin.shell: |
+    set -o pipefail
+    mounts=$(findmnt -n -l -k -it tmpfs,devtmpfs,overlay,proc,sysfs,nfs,nfs4,cifs,squashfs,autofs -o TARGET)
+    case "{{ item.check }}" in
+      writable)
+        for m in $mounts; do
+          find "$m" -xdev \( -type f -perm -0002 -o -type d -perm -0002 ! -perm -1000 \) -print 2>/dev/null
+        done ;;
+      unowned)
+        for m in $mounts; do
+          find "$m" -xdev \( -nouser -o -nogroup \) -print 2>/dev/null
+        done ;;
+    esac | head -n 50 || true
+  args:
+    executable: /bin/bash
+  loop:
+    - cis_id: "7.1.11"
+      cis_title: "Ensure world writable files and directories are secured"
+      check: writable
+      fail_msg: "World writable files, or world writable folders without the sticky bit:"
+    - cis_id: "7.1.12"
+      cis_title: "Ensure no files or directories without an owner and a group exist"
+      check: unowned
+      fail_msg: "Files with no owner or group:"
+  loop_control:
+    label: "{{ item.cis_id }}"
+  register: cis_fs_scans
+  changed_when: false
+  check_mode: false
+  when: cis_run_filesystem_scans | bool
+
+# ===================================================== 7.2 accounts
+- name: Run user and group checks
+  ansible.builtin.shell: "set -o pipefail; {{ item.cmd }}"
+  args:
+    executable: /bin/bash
+  loop:
+    - cis_id: "7.2.1"
+      cis_title: "Ensure accounts in /etc/passwd use shadowed passwords"
+      fail_msg: "Accounts without a shadowed password:"
+      cmd: >-
+        awk -F: '($2 != "x") {print $1}' /etc/passwd
+    - cis_id: "7.2.2"
+      cis_title: "Ensure /etc/shadow password fields are not empty"
+      fail_msg: "Accounts with an empty password:"
+      cmd: >-
+        awk -F: '($2 == "") {print $1}' /etc/shadow
+    - cis_id: "7.2.3"
+      cis_title: "Ensure all groups in /etc/passwd exist in /etc/group"
+      fail_msg: "Group IDs used in /etc/passwd but missing from /etc/group:"
+      cmd: >-
+        for gid in $(cut -d: -f4 /etc/passwd | sort -u);
+        do awk -F: -v g="$gid" '$3 == g {found=1} END {exit !found}' /etc/group || echo "$gid"; done
+    - cis_id: "7.2.4"
+      cis_title: "Ensure no duplicate UIDs exist"
+      fail_msg: "Duplicate UIDs:"
+      cmd: >-
+        cut -d: -f3 /etc/passwd | sort -n | uniq -d
+    - cis_id: "7.2.5"
+      cis_title: "Ensure no duplicate GIDs exist"
+      fail_msg: "Duplicate GIDs:"
+      cmd: >-
+        cut -d: -f3 /etc/group | sort -n | uniq -d
+    - cis_id: "7.2.6"
+      cis_title: "Ensure no duplicate user names exist"
+      fail_msg: "Duplicate user names:"
+      cmd: >-
+        cut -d: -f1 /etc/passwd | sort | uniq -d
+    - cis_id: "7.2.7"
+      cis_title: "Ensure no duplicate group names exist"
+      fail_msg: "Duplicate group names:"
+      cmd: >-
+        cut -d: -f1 /etc/group | sort | uniq -d
+  loop_control:
+    label: "{{ item.cis_id }}"
+  register: cis_user_checks
+  changed_when: false
+  check_mode: false
+
+- name: Maintenance | Check results
+  ansible.builtin.assert:
+    that: item.stdout | length == 0
+    fail_msg: "{{ item.item.fail_msg }} {{ item.stdout_lines[:20] | join(', ') }}"
+    quiet: true
+  loop: "{{ (cis_fs_scans.results | default([]) | selectattr('stdout', 'defined') | list) + cis_user_checks.results }}"
+  loop_control:
+    label: "{{ item.item.cis_id }}"
+  register: cis_audit_maintenance
+  ignore_errors: true

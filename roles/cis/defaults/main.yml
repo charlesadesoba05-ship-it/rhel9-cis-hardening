@@ -1,0 +1,557 @@
+---
+# Settings for the cis role. Control IDs follow the
+# CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0.
+#
+# Override anything here in group_vars/all.yml or host_vars/<host>.yml.
+
+# ----------------------------------------------------------------- profile
+# 1 = Level 1 Server only. 2 = Level 1 + Level 2 Server.
+cis_level: 1
+
+# Turn whole sections on or off.
+cis_section_1: true # Initial setup
+cis_section_2: true # Services
+cis_section_3: true # Network
+cis_section_4: true # Host firewall
+cis_section_5: true # Access, authentication and authorization
+cis_section_6: true # Logging and auditing
+cis_section_7: true # System maintenance
+
+# The role never reboots on its own unless you allow it. Some changes
+# (kernel boot options, SELinux from disabled) only take effect after one.
+cis_allow_reboot: false
+
+# Safety check: with PermitRootLogin no, a play that logs in as root would
+# lock itself out. Set this to true only if you know you have another way in.
+cis_allow_root_ssh_lockout: false
+
+# ------------------------------------------------- 1.1.1 kernel modules
+cis_fs_kernel_modules:
+  - { cis_id: "1.1.1.1", cis_title: "Ensure cramfs kernel module is not available", module: cramfs, level: 1 }
+  - { cis_id: "1.1.1.2", cis_title: "Ensure freevxfs kernel module is not available", module: freevxfs, level: 1 }
+  - { cis_id: "1.1.1.3", cis_title: "Ensure hfs kernel module is not available", module: hfs, level: 1 }
+  - { cis_id: "1.1.1.4", cis_title: "Ensure hfsplus kernel module is not available", module: hfsplus, level: 1 }
+  - { cis_id: "1.1.1.5", cis_title: "Ensure jffs2 kernel module is not available", module: jffs2, level: 1 }
+  # overlay is needed by podman, docker and Kubernetes. It is Level 2 for a reason.
+  - { cis_id: "1.1.1.6", cis_title: "Ensure overlay kernel module is not available", module: overlay, level: 2 }
+  - { cis_id: "1.1.1.7", cis_title: "Ensure squashfs kernel module is not available", module: squashfs, level: 2 }
+  - { cis_id: "1.1.1.8", cis_title: "Ensure udf kernel module is not available", module: udf, level: 2 }
+  - { cis_id: "1.1.1.9", cis_title: "Ensure firewire-core kernel module is not available", module: firewire-core, level: 1 }
+  - { cis_id: "1.1.1.10", cis_title: "Ensure usb-storage kernel module is not available", module: usb-storage, level: 1 }
+
+# ------------------------------------------------- 1.1.2 mount options
+cis_tmp_noexec: true
+cis_dev_shm_noexec: true
+cis_partition_options:
+  - path: /tmp
+    cis_id: "1.1.2.1.2, 1.1.2.1.3, 1.1.2.1.4"
+    cis_title: "Ensure nodev, nosuid and noexec options are set on /tmp"
+    options: "{{ ['nodev', 'nosuid'] + (['noexec'] if cis_tmp_noexec | bool else []) }}"
+  - path: /dev/shm
+    cis_id: "1.1.2.2.2, 1.1.2.2.3, 1.1.2.2.4"
+    cis_title: "Ensure nodev, nosuid and noexec options are set on /dev/shm"
+    options: "{{ ['nodev', 'nosuid'] + (['noexec'] if cis_dev_shm_noexec | bool else []) }}"
+
+# ------------------------------------------------- 1.3 SELinux
+cis_selinux_policy: targeted
+
+# ------------------------------------------------- 1.5 process hardening
+cis_kernel_sysctl:
+  - { cis_id: "1.5.1", cis_title: "Ensure fs.protected_hardlinks is configured", name: fs.protected_hardlinks, value: "1", level: 1 }
+  - { cis_id: "1.5.2", cis_title: "Ensure fs.protected_symlinks is configured", name: fs.protected_symlinks, value: "1", level: 2 }
+  - { cis_id: "1.5.3", cis_title: "Ensure fs.suid_dumpable is configured", name: fs.suid_dumpable, value: "0", level: 1 }
+  - { cis_id: "1.5.4", cis_title: "Ensure kernel.dmesg_restrict is configured", name: kernel.dmesg_restrict, value: "1", level: 1 }
+  - { cis_id: "1.5.5", cis_title: "Ensure kernel.kptr_restrict is configured", name: kernel.kptr_restrict, value: "1", level: 1 }
+  - { cis_id: "1.5.6", cis_title: "Ensure kernel.randomize_va_space is configured", name: kernel.randomize_va_space, value: "2", level: 1 }
+  - { cis_id: "1.5.7", cis_title: "Ensure kernel.yama.ptrace_scope is configured", name: kernel.yama.ptrace_scope, value: "1", level: 1 }
+
+# ------------------------------------------------- 1.6 crypto policy
+# Only used when the current policy is LEGACY.
+cis_crypto_policy: DEFAULT
+
+# ------------------------------------------------- 1.7 banners
+# Do not put the OS name or version here. CIS checks for that.
+cis_login_banner: |
+  Authorized users only. All activity on this system may be monitored and recorded.
+
+# ------------------------------------------------- 2.1 services
+# mask = stop, disable and mask the units (easy to undo).
+# remove = uninstall the packages (what CIS prefers, harder to undo).
+cis_service_action: mask
+
+# Control IDs or package names to leave alone, for example ["2.1.18", "nfs-utils"].
+cis_services_keep: []
+
+cis_unneeded_services:
+  - cis_id: "2.1.1"
+    cis_title: "Ensure autofs services are not in use"
+    packages: [autofs]
+    units: [autofs.service]
+    level: 1
+  - cis_id: "2.1.2"
+    cis_title: "Ensure avahi daemon services are not in use"
+    packages: [avahi]
+    units: [avahi-daemon.socket, avahi-daemon.service]
+    level: 1
+  - cis_id: "2.1.3"
+    cis_title: "Ensure cockpit web services are not in use"
+    packages: [cockpit, cockpit-ws]
+    units: [cockpit.socket, cockpit.service]
+    level: 2
+  - cis_id: "2.1.4"
+    cis_title: "Ensure dhcp server services are not in use"
+    packages: [dhcp-server]
+    units: [dhcpd.service, dhcpd6.service]
+    level: 1
+  - cis_id: "2.1.5"
+    cis_title: "Ensure dns server services are not in use"
+    packages: [bind]
+    units: [named.service]
+    level: 1
+  - cis_id: "2.1.6"
+    cis_title: "Ensure dnsmasq services are not in use"
+    packages: [dnsmasq]
+    units: [dnsmasq.service]
+    level: 1
+  - cis_id: "2.1.7"
+    cis_title: "Ensure samba file server services are not in use"
+    packages: [samba]
+    units: [smb.service]
+    level: 1
+  - cis_id: "2.1.8"
+    cis_title: "Ensure ftp server services are not in use"
+    packages: [vsftpd]
+    units: [vsftpd.service]
+    level: 1
+  - cis_id: "2.1.9"
+    cis_title: "Ensure message access server services are not in use"
+    packages: [dovecot, cyrus-imapd]
+    units: [dovecot.socket, dovecot.service, cyrus-imapd.service]
+    level: 1
+  - cis_id: "2.1.10"
+    cis_title: "Ensure network file system services are not in use"
+    packages: [nfs-utils]
+    units: [nfs-server.service]
+    level: 1
+  - cis_id: "2.1.11"
+    cis_title: "Ensure print server services are not in use"
+    packages: [cups]
+    units: [cups.socket, cups.path, cups.service]
+    level: 1
+  - cis_id: "2.1.12"
+    cis_title: "Ensure rpcbind services are not in use"
+    packages: [rpcbind]
+    units: [rpcbind.socket, rpcbind.service]
+    level: 1
+  - cis_id: "2.1.13"
+    cis_title: "Ensure rsync services are not in use"
+    packages: [rsync-daemon]
+    units: [rsyncd.socket, rsyncd.service]
+    level: 1
+  - cis_id: "2.1.14"
+    cis_title: "Ensure snmp services are not in use"
+    packages: [net-snmp]
+    units: [snmpd.service]
+    level: 1
+  - cis_id: "2.1.15"
+    cis_title: "Ensure telnet server services are not in use"
+    packages: [telnet-server]
+    units: [telnet.socket]
+    level: 1
+  - cis_id: "2.1.16"
+    cis_title: "Ensure tftp server services are not in use"
+    packages: [tftp-server]
+    units: [tftp.socket, tftp.service]
+    level: 1
+  - cis_id: "2.1.17"
+    cis_title: "Ensure web proxy server services are not in use"
+    packages: [squid]
+    units: [squid.service]
+    level: 1
+  # Careful: this stops Apache and nginx. Add "2.1.18" to cis_services_keep on web servers.
+  - cis_id: "2.1.18"
+    cis_title: "Ensure web server services are not in use"
+    packages: [httpd, nginx]
+    units: [httpd.socket, httpd.service, nginx.service]
+    level: 1
+  - cis_id: "3.1.3"
+    cis_title: "Ensure bluetooth services are not in use"
+    packages: [bluez]
+    units: [bluetooth.service]
+    level: 1
+
+cis_unneeded_clients:
+  - { cis_id: "2.2.1", cis_title: "Ensure ftp client is not installed", packages: [ftp], level: 1 }
+  - { cis_id: "2.2.2", cis_title: "Ensure ldap client is not installed", packages: [openldap-clients], level: 2 }
+  - { cis_id: "2.2.3", cis_title: "Ensure telnet client is not installed", packages: [telnet], level: 1 }
+  - { cis_id: "2.2.4", cis_title: "Ensure tftp client is not installed", packages: [tftp], level: 1 }
+
+# ------------------------------------------------- 2.4 cron and at
+# Users (besides root) allowed to use crontab and at. CIS wants an allow list.
+cis_cron_allow_users: []
+cis_at_allow_users: []
+
+cis_cron_paths:
+  - { cis_id: "2.4.1.2", cis_title: "Ensure access to /etc/crontab is configured", path: /etc/crontab }
+  - { cis_id: "2.4.1.3", cis_title: "Ensure access to /etc/cron.hourly is configured", path: /etc/cron.hourly }
+  - { cis_id: "2.4.1.4", cis_title: "Ensure access to /etc/cron.daily is configured", path: /etc/cron.daily }
+  - { cis_id: "2.4.1.5", cis_title: "Ensure access to /etc/cron.weekly is configured", path: /etc/cron.weekly }
+  - { cis_id: "2.4.1.6", cis_title: "Ensure access to /etc/cron.monthly is configured", path: /etc/cron.monthly }
+  - { cis_id: "2.4.1.7", cis_title: "Ensure access to /etc/cron.yearly is configured", path: /etc/cron.yearly }
+  - { cis_id: "2.4.1.8", cis_title: "Ensure access to /etc/cron.d is configured", path: /etc/cron.d }
+
+# ------------------------------------------------- 3 network
+cis_net_kernel_modules:
+  - { cis_id: "3.2.1", cis_title: "Ensure dccp kernel module is not available", module: dccp, level: 1 }
+  - { cis_id: "3.2.2", cis_title: "Ensure tipc kernel module is not available", module: tipc, level: 1 }
+  - { cis_id: "3.2.3", cis_title: "Ensure rds kernel module is not available", module: rds, level: 1 }
+  - { cis_id: "3.2.4", cis_title: "Ensure sctp kernel module is not available", module: sctp, level: 1 }
+  - { cis_id: "3.2.5", cis_title: "Ensure atm kernel module is not available", module: atm, level: 1 }
+  - { cis_id: "3.2.6", cis_title: "Ensure can kernel module is not available", module: can, level: 1 }
+
+# Set to true on routers, VPN gateways, and container or Kubernetes hosts.
+# Those need IP forwarding, so the forwarding controls are skipped.
+cis_is_router: false
+
+cis_net_sysctl:
+  - { cis_id: "3.3.1.1", cis_title: "Ensure net.ipv4.ip_forward is configured", name: net.ipv4.ip_forward, value: "0", level: 2, forwarding: true }
+  - { cis_id: "3.3.1.2", cis_title: "Ensure net.ipv4.conf.all.forwarding is configured", name: net.ipv4.conf.all.forwarding, value: "0", level: 1, forwarding: true }
+  - { cis_id: "3.3.1.3", cis_title: "Ensure net.ipv4.conf.default.forwarding is configured", name: net.ipv4.conf.default.forwarding, value: "0", level: 1, forwarding: true }
+  - { cis_id: "3.3.1.4", cis_title: "Ensure net.ipv4.conf.all.send_redirects is configured", name: net.ipv4.conf.all.send_redirects, value: "0", level: 1 }
+  - { cis_id: "3.3.1.5", cis_title: "Ensure net.ipv4.conf.default.send_redirects is configured", name: net.ipv4.conf.default.send_redirects, value: "0", level: 1 }
+  - { cis_id: "3.3.1.6", cis_title: "Ensure net.ipv4.icmp_ignore_bogus_error_responses is configured", name: net.ipv4.icmp_ignore_bogus_error_responses, value: "1", level: 1 }
+  - { cis_id: "3.3.1.7", cis_title: "Ensure net.ipv4.icmp_echo_ignore_broadcasts is configured", name: net.ipv4.icmp_echo_ignore_broadcasts, value: "1", level: 1 }
+  - { cis_id: "3.3.1.8", cis_title: "Ensure net.ipv4.conf.all.accept_redirects is configured", name: net.ipv4.conf.all.accept_redirects, value: "0", level: 1 }
+  - { cis_id: "3.3.1.9", cis_title: "Ensure net.ipv4.conf.default.accept_redirects is configured", name: net.ipv4.conf.default.accept_redirects, value: "0", level: 1 }
+  - { cis_id: "3.3.1.10", cis_title: "Ensure net.ipv4.conf.all.secure_redirects is configured", name: net.ipv4.conf.all.secure_redirects, value: "0", level: 1 }
+  - { cis_id: "3.3.1.11", cis_title: "Ensure net.ipv4.conf.default.secure_redirects is configured", name: net.ipv4.conf.default.secure_redirects, value: "0", level: 1 }
+  - { cis_id: "3.3.1.12", cis_title: "Ensure net.ipv4.conf.all.rp_filter is configured", name: net.ipv4.conf.all.rp_filter, value: "1", level: 1 }
+  - { cis_id: "3.3.1.13", cis_title: "Ensure net.ipv4.conf.default.rp_filter is configured", name: net.ipv4.conf.default.rp_filter, value: "1", level: 1 }
+  - { cis_id: "3.3.1.14", cis_title: "Ensure net.ipv4.conf.all.accept_source_route is configured", name: net.ipv4.conf.all.accept_source_route, value: "0", level: 1 }
+  - { cis_id: "3.3.1.15", cis_title: "Ensure net.ipv4.conf.default.accept_source_route is configured", name: net.ipv4.conf.default.accept_source_route, value: "0", level: 1 }
+  - { cis_id: "3.3.1.16", cis_title: "Ensure net.ipv4.conf.all.log_martians is configured", name: net.ipv4.conf.all.log_martians, value: "1", level: 1 }
+  - { cis_id: "3.3.1.17", cis_title: "Ensure net.ipv4.conf.default.log_martians is configured", name: net.ipv4.conf.default.log_martians, value: "1", level: 1 }
+  - { cis_id: "3.3.1.18", cis_title: "Ensure net.ipv4.tcp_syncookies is configured", name: net.ipv4.tcp_syncookies, value: "1", level: 1 }
+  - { cis_id: "3.3.1.19", cis_title: "Ensure net.ipv4.conf.all.route_localnet is configured", name: net.ipv4.conf.all.route_localnet, value: "0", level: 1 }
+  - { cis_id: "3.3.1.20", cis_title: "Ensure net.ipv4.conf.default.route_localnet is configured", name: net.ipv4.conf.default.route_localnet, value: "0", level: 1 }
+  - { cis_id: "3.3.2.1", cis_title: "Ensure net.ipv6.conf.all.forwarding is configured", name: net.ipv6.conf.all.forwarding, value: "0", level: 1, forwarding: true, ipv6: true }
+  - { cis_id: "3.3.2.2", cis_title: "Ensure net.ipv6.conf.default.forwarding is configured", name: net.ipv6.conf.default.forwarding, value: "0", level: 1, forwarding: true, ipv6: true }
+  - { cis_id: "3.3.2.3", cis_title: "Ensure net.ipv6.conf.all.accept_redirects is configured", name: net.ipv6.conf.all.accept_redirects, value: "0", level: 1, ipv6: true }
+  - { cis_id: "3.3.2.4", cis_title: "Ensure net.ipv6.conf.default.accept_redirects is configured", name: net.ipv6.conf.default.accept_redirects, value: "0", level: 1, ipv6: true }
+  - { cis_id: "3.3.2.5", cis_title: "Ensure net.ipv6.conf.all.accept_source_route is configured", name: net.ipv6.conf.all.accept_source_route, value: "0", level: 1, ipv6: true }
+  - { cis_id: "3.3.2.6", cis_title: "Ensure net.ipv6.conf.default.accept_source_route is configured", name: net.ipv6.conf.default.accept_source_route, value: "0", level: 1, ipv6: true }
+  - { cis_id: "3.3.2.7", cis_title: "Ensure net.ipv6.conf.all.accept_ra is configured", name: net.ipv6.conf.all.accept_ra, value: "0", level: 1, ipv6: true }
+  - { cis_id: "3.3.2.8", cis_title: "Ensure net.ipv6.conf.default.accept_ra is configured", name: net.ipv6.conf.default.accept_ra, value: "0", level: 1, ipv6: true }
+
+# ------------------------------------------------- 4 firewalld
+# Starting firewalld blocks anything that is not allowed here. List every
+# service or port this host must keep serving before you apply section 4.
+cis_firewall_allowed_services: [ssh]
+cis_firewall_allowed_ports: [] # for example ["443/tcp", "8080/tcp"]
+
+# ------------------------------------------------- 5.1 SSH
+# Groups allowed to log in over SSH. If empty, 5.1.8 is flagged for review.
+# Make sure the account Ansible uses is in one of these groups.
+cis_ssh_allow_groups: []
+cis_ssh_permit_root_login: "no"
+cis_ssh_dropin: /etc/ssh/sshd_config.d/00-cis-hardening.conf
+
+cis_ssh_settings:
+  - { cis_id: "5.1.9", cis_title: "Ensure sshd Banner is configured", key: Banner, value: /etc/issue.net, level: 1 }
+  - { cis_id: "5.1.10", cis_title: "Ensure sshd ClientAliveInterval and ClientAliveCountMax are configured", key: ClientAliveInterval, value: "15", level: 1 }
+  - { cis_id: "5.1.10", cis_title: "Ensure sshd ClientAliveInterval and ClientAliveCountMax are configured", key: ClientAliveCountMax, value: "3", level: 1 }
+  - { cis_id: "5.1.11", cis_title: "Ensure sshd DisableForwarding is enabled", key: DisableForwarding, value: "yes", level: 2 }
+  - { cis_id: "5.1.12", cis_title: "Ensure sshd GSSAPIAuthentication is disabled", key: GSSAPIAuthentication, value: "no", level: 2 }
+  - { cis_id: "5.1.13", cis_title: "Ensure sshd HostbasedAuthentication is disabled", key: HostbasedAuthentication, value: "no", level: 1 }
+  - { cis_id: "5.1.14", cis_title: "Ensure sshd IgnoreRhosts is enabled", key: IgnoreRhosts, value: "yes", level: 1 }
+  - { cis_id: "5.1.15", cis_title: "Ensure sshd LoginGraceTime is configured", key: LoginGraceTime, value: "60", level: 1 }
+  - { cis_id: "5.1.16", cis_title: "Ensure sshd LogLevel is configured", key: LogLevel, value: VERBOSE, level: 1 }
+  - { cis_id: "5.1.17", cis_title: "Ensure sshd MaxAuthTries is configured", key: MaxAuthTries, value: "4", level: 1 }
+  - { cis_id: "5.1.18", cis_title: "Ensure sshd MaxStartups is configured", key: MaxStartups, value: "10:30:60", level: 1 }
+  - { cis_id: "5.1.19", cis_title: "Ensure sshd MaxSessions is configured", key: MaxSessions, value: "10", level: 1 }
+  - { cis_id: "5.1.20", cis_title: "Ensure sshd PermitEmptyPasswords is disabled", key: PermitEmptyPasswords, value: "no", level: 1 }
+  - { cis_id: "5.1.21", cis_title: "Ensure sshd PermitRootLogin is disabled", key: PermitRootLogin, value: "{{ cis_ssh_permit_root_login }}", level: 1 }
+  - { cis_id: "5.1.22", cis_title: "Ensure sshd PermitUserEnvironment is disabled", key: PermitUserEnvironment, value: "no", level: 1 }
+  - { cis_id: "5.1.23", cis_title: "Ensure sshd UsePAM is enabled", key: UsePAM, value: "yes", level: 1 }
+
+# ------------------------------------------------- 5.2 sudo and su
+cis_sudo_dropin: /etc/sudoers.d/00-cis
+cis_sudo_logfile: /var/log/sudo.log
+cis_sudo_timestamp_timeout: 15
+cis_su_group: sugroup
+
+# ------------------------------------------------- 5.3 PAM
+cis_authselect_features:
+  - { cis_id: "5.3.2.2", cis_title: "Ensure pam_faillock module is enabled", feature: with-faillock, level: 1 }
+  - { cis_id: "5.3.2.3", cis_title: "Ensure pam_pwquality module is enabled", feature: with-pwquality, level: 1 }
+  - { cis_id: "5.3.2.4", cis_title: "Ensure pam_pwhistory module is enabled", feature: with-pwhistory, level: 1 }
+  - { cis_id: "5.3.3.4.1", cis_title: "Ensure pam_unix does not include nullok", feature: without-nullok, level: 1 }
+
+cis_faillock_settings:
+  - { cis_id: "5.3.3.1.1", cis_title: "Ensure password failed attempts lockout is configured", key: deny, value: "5", level: 1 }
+  - { cis_id: "5.3.3.1.2", cis_title: "Ensure password unlock time is configured", key: unlock_time, value: "900", level: 1 }
+  - { cis_id: "5.3.3.1.3", cis_title: "Ensure password failed attempts lockout includes root account", key: even_deny_root, level: 2 }
+  - { cis_id: "5.3.3.1.3", cis_title: "Ensure password failed attempts lockout includes root account", key: root_unlock_time, value: "60", level: 2 }
+
+cis_pwquality_file: /etc/security/pwquality.conf.d/50-cis.conf
+cis_pwquality_settings:
+  - { cis_id: "5.3.3.2.1", cis_title: "Ensure password number of changed characters is configured", key: difok, value: "2", level: 1 }
+  - { cis_id: "5.3.3.2.2", cis_title: "Ensure password length is configured", key: minlen, value: "14", level: 1 }
+  - { cis_id: "5.3.3.2.3", cis_title: "Ensure password complexity is configured", key: minclass, value: "4", level: 1 }
+  - { cis_id: "5.3.3.2.4", cis_title: "Ensure password same consecutive characters is configured", key: maxrepeat, value: "3", level: 1 }
+  - { cis_id: "5.3.3.2.5", cis_title: "Ensure password maximum sequential characters is configured", key: maxsequence, value: "3", level: 1 }
+  - { cis_id: "5.3.3.2.6", cis_title: "Ensure password dictionary check is enabled", key: dictcheck, value: "1", level: 1 }
+  - { cis_id: "5.3.3.2.7", cis_title: "Ensure password quality is enforced for the root user", key: enforce_for_root, level: 1 }
+
+cis_pwhistory_settings:
+  - { cis_id: "5.3.3.3.1", cis_title: "Ensure password history remember is configured", key: remember, value: "24", level: 1 }
+  - { cis_id: "5.3.3.3.2", cis_title: "Ensure password history is enforced for the root user", key: enforce_for_root, level: 1 }
+
+# ------------------------------------------------- 5.4 accounts
+# These apply to new accounts. Existing accounts are not changed.
+cis_login_defs:
+  - { cis_id: "5.4.1.1", cis_title: "Ensure password expiration is configured", key: PASS_MAX_DAYS, value: "365", level: 1 }
+  - { cis_id: "5.4.1.2", cis_title: "Ensure minimum password days is configured", key: PASS_MIN_DAYS, value: "1", level: 2 }
+  - { cis_id: "5.4.1.3", cis_title: "Ensure password expiration warning days is configured", key: PASS_WARN_AGE, value: "7", level: 1 }
+  - { cis_id: "5.4.1.4", cis_title: "Ensure strong password hashing algorithm is configured", key: ENCRYPT_METHOD, value: SHA512, level: 1 }
+  - { cis_id: "5.4.3.3", cis_title: "Ensure default user umask is configured in /etc/login.defs", key: UMASK, value: "027", level: 1 }
+cis_inactive_days: 45
+cis_shell_timeout: 900
+cis_default_umask: "027"
+
+# ------------------------------------------------- 6.1 logging
+cis_journald_settings:
+  - { cis_id: "6.1.1.3", cis_title: "Ensure journald is configured to send logs to rsyslog", key: ForwardToSyslog, value: "yes", level: 1 }
+  - { cis_id: "6.1.1.4", cis_title: "Ensure journald log file rotation is configured", key: SystemMaxUse, value: 1G, level: 1 }
+  - { cis_id: "6.1.1.4", cis_title: "Ensure journald log file rotation is configured", key: SystemKeepFree, value: 500M, level: 1 }
+  - { cis_id: "6.1.1.4", cis_title: "Ensure journald log file rotation is configured", key: RuntimeMaxUse, value: 200M, level: 1 }
+  - { cis_id: "6.1.1.4", cis_title: "Ensure journald log file rotation is configured", key: RuntimeKeepFree, value: 50M, level: 1 }
+  - { cis_id: "6.1.1.4", cis_title: "Ensure journald log file rotation is configured", key: MaxFileSec, value: 1month, level: 1 }
+cis_rsyslog_file_create_mode: "0640"
+
+# ------------------------------------------------- 6.2 auditd (all Level 2)
+cis_auditd_settings:
+  - { cis_id: "6.2.2.1", cis_title: "Ensure audit log storage size is configured", key: max_log_file, value: "32" }
+  - { cis_id: "6.2.2.2", cis_title: "Ensure audit logs are not automatically deleted", key: max_log_file_action, value: keep_logs }
+  # "single" drops the box to single user mode when the audit disk fills up.
+  # That is what CIS asks for. Make sure /var/log/audit has room.
+  - { cis_id: "6.2.2.3", cis_title: "Ensure system is disabled when audit logs are full", key: disk_full_action, value: single }
+  - { cis_id: "6.2.2.3", cis_title: "Ensure system is disabled when audit logs are full", key: disk_error_action, value: syslog }
+  - { cis_id: "6.2.2.4", cis_title: "Ensure system warns when audit logs are low on space", key: space_left_action, value: email }
+  - { cis_id: "6.2.2.4", cis_title: "Ensure system warns when audit logs are low on space", key: admin_space_left_action, value: single }
+cis_audit_backlog_limit: 8192
+
+# ------------------------------------------------- 6.3 AIDE
+# Building the first AIDE database reads every file and can take a while.
+cis_aide_init: true
+cis_aide_check_schedule: { minute: "0", hour: "5" }
+cis_audit_tools:
+  - /usr/sbin/auditctl
+  - /usr/sbin/auditd
+  - /usr/sbin/ausearch
+  - /usr/sbin/aureport
+  - /usr/sbin/autrace
+  - /usr/sbin/augenrules
+
+# ------------------------------------------------- 7 maintenance
+cis_system_files:
+  - { cis_id: "7.1.1", cis_title: "Ensure access to /etc/passwd is configured", path: /etc/passwd, mode: "u-x,go-wx" }
+  - { cis_id: "7.1.2", cis_title: "Ensure access to /etc/passwd- is configured", path: /etc/passwd-, mode: "u-x,go-wx" }
+  - { cis_id: "7.1.3", cis_title: "Ensure access to /etc/group is configured", path: /etc/group, mode: "u-x,go-wx" }
+  - { cis_id: "7.1.4", cis_title: "Ensure access to /etc/group- is configured", path: /etc/group-, mode: "u-x,go-wx" }
+  - { cis_id: "7.1.5", cis_title: "Ensure access to /etc/shadow is configured", path: /etc/shadow, mode: "a-rwx" }
+  - { cis_id: "7.1.6", cis_title: "Ensure access to /etc/shadow- is configured", path: /etc/shadow-, mode: "a-rwx" }
+  - { cis_id: "7.1.7", cis_title: "Ensure access to /etc/gshadow is configured", path: /etc/gshadow, mode: "a-rwx" }
+  - { cis_id: "7.1.8", cis_title: "Ensure access to /etc/gshadow- is configured", path: /etc/gshadow-, mode: "a-rwx" }
+  - { cis_id: "7.1.9", cis_title: "Ensure access to /etc/shells is configured", path: /etc/shells, mode: "u-x,go-wx" }
+  - { cis_id: "7.1.10", cis_title: "Ensure access to /etc/security/opasswd is configured", path: /etc/security/opasswd, mode: "u-x,go-rwx" }
+
+# The world-writable and unowned file scans walk every local filesystem.
+cis_run_filesystem_scans: true
+
+# ------------------------------------------------- 6.2.3 audit rules
+# One rules file per control, so each one shows up on its own in the report.
+# Written for x86_64. On other CPUs these rules are skipped.
+cis_audit_uid_min: 1000
+cis_audit_rules:
+  - cis_id: "6.2.3.34"
+    cis_title: "Ensure the audit configuration is loaded regardless of errors"
+    file: 00-cis-continue-on-error.rules
+    rules: ["-c"]
+  - cis_id: "6.2.3.1"
+    cis_title: "Ensure modification of the /etc/sudoers file is collected"
+    file: 50-cis-scope.rules
+    rules:
+      - -w /etc/sudoers -p wa -k scope
+      - -w /etc/sudoers.d -p wa -k scope
+  - cis_id: "6.2.3.2"
+    cis_title: "Ensure actions as another user are always logged"
+    file: 50-cis-user-emulation.rules
+    rules:
+      - -a always,exit -F arch=b64 -C euid!=uid -F auid!=unset -S execve,execveat -k user_emulation
+      - -a always,exit -F arch=b32 -C euid!=uid -F auid!=unset -S execve,execveat -k user_emulation
+  - cis_id: "6.2.3.3"
+    cis_title: "Ensure events that modify the sudo log file are collected"
+    file: 50-cis-sudo-log.rules
+    rules:
+      - "-w {{ cis_sudo_logfile }} -p wa -k sudo_log_file"
+  - cis_id: "6.2.3.4"
+    cis_title: "Ensure events that modify date and time information are collected"
+    file: 50-cis-time-change.rules
+    rules:
+      - -a always,exit -F arch=b64 -S adjtimex,settimeofday -k time-change
+      - -a always,exit -F arch=b32 -S adjtimex,settimeofday -k time-change
+      - -a always,exit -F arch=b64 -S clock_settime -F a0=0x0 -k time-change
+      - -a always,exit -F arch=b32 -S clock_settime -F a0=0x0 -k time-change
+      - -w /etc/localtime -p wa -k time-change
+  - cis_id: "6.2.3.5"
+    cis_title: "Ensure events that modify sethostname and setdomainname are collected"
+    file: 50-cis-hostname.rules
+    rules:
+      - -a always,exit -F arch=b64 -S sethostname,setdomainname -k system-locale
+      - -a always,exit -F arch=b32 -S sethostname,setdomainname -k system-locale
+  - cis_id: "6.2.3.6"
+    cis_title: "Ensure events that modify /etc/issue and /etc/issue.net are collected"
+    file: 50-cis-issue.rules
+    rules:
+      - -w /etc/issue -p wa -k system-locale
+      - -w /etc/issue.net -p wa -k system-locale
+  - cis_id: "6.2.3.7"
+    cis_title: "Ensure events that modify /etc/hosts and /etc/hostname are collected"
+    file: 50-cis-hosts.rules
+    rules:
+      - -w /etc/hosts -p wa -k system-locale
+      - -w /etc/hostname -p wa -k system-locale
+  - cis_id: "6.2.3.8"
+    cis_title: "Ensure events that modify /etc/sysconfig/network and /etc/NetworkManager/system-connections/ are collected"
+    file: 50-cis-network-config.rules
+    rules:
+      - -w /etc/sysconfig/network -p wa -k system-locale
+      - -w /etc/NetworkManager/system-connections -p wa -k system-locale
+  - cis_id: "6.2.3.9"
+    cis_title: "Ensure events that modify /etc/NetworkManager directory are collected"
+    file: 50-cis-networkmanager.rules
+    rules:
+      - -w /etc/NetworkManager -p wa -k system-locale
+  - cis_id: "6.2.3.10"
+    cis_title: "Ensure use of privileged commands are collected"
+    file: 50-cis-privileged.rules
+    privileged: true
+  - cis_id: "6.2.3.11"
+    cis_title: "Ensure unsuccessful file access attempts are collected"
+    file: 50-cis-access.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EACCES -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k access"
+      - "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EPERM -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k access"
+      - "-a always,exit -F arch=b32 -S creat,open,openat,truncate,ftruncate -F exit=-EACCES -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k access"
+      - "-a always,exit -F arch=b32 -S creat,open,openat,truncate,ftruncate -F exit=-EPERM -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k access"
+  - cis_id: "6.2.3.12"
+    cis_title: "Ensure events that modify /etc/group information are collected"
+    file: 50-cis-identity-group.rules
+    rules: ["-w /etc/group -p wa -k identity"]
+  - cis_id: "6.2.3.13"
+    cis_title: "Ensure events that modify /etc/passwd information are collected"
+    file: 50-cis-identity-passwd.rules
+    rules: ["-w /etc/passwd -p wa -k identity"]
+  - cis_id: "6.2.3.14"
+    cis_title: "Ensure events that modify /etc/shadow and /etc/gshadow are collected"
+    file: 50-cis-identity-shadow.rules
+    rules:
+      - -w /etc/shadow -p wa -k identity
+      - -w /etc/gshadow -p wa -k identity
+  - cis_id: "6.2.3.15"
+    cis_title: "Ensure events that modify /etc/security/opasswd are collected"
+    file: 50-cis-identity-opasswd.rules
+    rules: ["-w /etc/security/opasswd -p wa -k identity"]
+  - cis_id: "6.2.3.16"
+    cis_title: "Ensure events that modify /etc/nsswitch.conf file are collected"
+    file: 50-cis-identity-nsswitch.rules
+    rules: ["-w /etc/nsswitch.conf -p wa -k identity"]
+  - cis_id: "6.2.3.17"
+    cis_title: "Ensure events that modify /etc/pam.conf and /etc/pam.d/ information are collected"
+    file: 50-cis-identity-pam.rules
+    rules:
+      - -w /etc/pam.conf -p wa -k identity
+      - -w /etc/pam.d -p wa -k identity
+  - cis_id: "6.2.3.18"
+    cis_title: "Ensure discretionary access control permission modification events chmod,fchmod,fchmodat are collected"
+    file: 50-cis-perm-mod-chmod.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_mod"
+      - "-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_mod"
+  - cis_id: "6.2.3.19"
+    cis_title: "Ensure discretionary access control permission modification events chown,fchown,lchown,fchownat are collected"
+    file: 50-cis-perm-mod-chown.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S chown,fchown,lchown,fchownat -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_mod"
+      - "-a always,exit -F arch=b32 -S chown,fchown,lchown,fchownat -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_mod"
+  - cis_id: "6.2.3.20"
+    cis_title: "Ensure discretionary access control permission modification events setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr collected"
+    file: 50-cis-perm-mod-xattr.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_mod"
+      - "-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_mod"
+  - cis_id: "6.2.3.21"
+    cis_title: "Ensure successful file system mounts are collected"
+    file: 50-cis-mounts.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S mount -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k mounts"
+      - "-a always,exit -F arch=b32 -S mount -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k mounts"
+  - cis_id: "6.2.3.22"
+    cis_title: "Ensure session initiation information is collected"
+    file: 50-cis-session.rules
+    rules:
+      - -w /var/run/utmp -p wa -k session
+      - -w /var/log/wtmp -p wa -k session
+      - -w /var/log/btmp -p wa -k session
+  - cis_id: "6.2.3.23"
+    cis_title: "Ensure login and logout events are collected"
+    file: 50-cis-logins.rules
+    rules:
+      - -w /var/log/lastlog -p wa -k logins
+      - -w /var/run/faillock -p wa -k logins
+  - cis_id: "6.2.3.24"
+    cis_title: "Ensure unlink file deletion events by users are collected"
+    file: 50-cis-delete-unlink.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S unlink,unlinkat -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k delete"
+      - "-a always,exit -F arch=b32 -S unlink,unlinkat -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k delete"
+  - cis_id: "6.2.3.25"
+    cis_title: "Ensure rename file deletion events by users are collected"
+    file: 50-cis-delete-rename.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S rename,renameat,renameat2 -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k delete"
+      - "-a always,exit -F arch=b32 -S rename,renameat,renameat2 -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k delete"
+  - cis_id: "6.2.3.26"
+    cis_title: "Ensure events that modify the system's Mandatory Access Controls are collected"
+    file: 50-cis-mac-policy.rules
+    rules:
+      - -w /etc/selinux -p wa -k MAC-policy
+      - -w /usr/share/selinux -p wa -k MAC-policy
+  - cis_id: "6.2.3.27"
+    cis_title: "Ensure successful and unsuccessful attempts to use the chcon command are collected"
+    file: 50-cis-chcon.rules
+    rules: ["-a always,exit -F path=/usr/bin/chcon -F perm=x -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_chng"]
+  - cis_id: "6.2.3.28"
+    cis_title: "Ensure successful and unsuccessful attempts to use the setfacl command are collected"
+    file: 50-cis-setfacl.rules
+    rules: ["-a always,exit -F path=/usr/bin/setfacl -F perm=x -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_chng"]
+  - cis_id: "6.2.3.29"
+    cis_title: "Ensure successful and unsuccessful attempts to use the chacl command are collected"
+    file: 50-cis-chacl.rules
+    rules: ["-a always,exit -F path=/usr/bin/chacl -F perm=x -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k perm_chng"]
+  - cis_id: "6.2.3.30"
+    cis_title: "Ensure successful and unsuccessful attempts to use the usermod command are collected"
+    file: 50-cis-usermod.rules
+    rules: ["-a always,exit -F path=/usr/sbin/usermod -F perm=x -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k usermod"]
+  - cis_id: "6.2.3.31"
+    cis_title: "Ensure kernel module loading unloading and modification is collected"
+    file: 50-cis-kernel-modules.rules
+    rules:
+      - "-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k kernel_modules"
+      - "-a always,exit -F path=/usr/bin/kmod -F perm=x -F auid>={{ cis_audit_uid_min }} -F auid!=unset -k kernel_modules"
+  # -e 2 makes the rules read only until the next reboot. It must load last.
+  - cis_id: "6.2.3.35"
+    cis_title: "Ensure the audit configuration is immutable"
+    file: 99-cis-finalize.rules
+    rules: ["-e 2"]

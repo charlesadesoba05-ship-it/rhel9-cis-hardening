@@ -1,0 +1,222 @@
+---
+# ===================================================== 1.1.1 kernel modules
+- name: Disable unused filesystem kernel modules
+  ansible.builtin.import_tasks: kernel_modules.yml
+  vars:
+    cis_modules: "{{ cis_fs_kernel_modules }}"
+
+# ===================================================== 1.1.2 partitions
+- name: Read /etc/fstab
+  ansible.builtin.slurp:
+    src: /etc/fstab
+  register: cis_fstab_raw
+  failed_when: false
+
+- name: Parse /etc/fstab
+  ansible.builtin.set_fact:
+    cis_fstab: >-
+      {{ (cis_fstab_raw.content | default('') | b64decode).splitlines()
+         | map('trim') | reject('match', '^(#|$)') | map('split') | list }}
+    cis_mount_points: "{{ ansible_facts.mounts | map(attribute='mount') | list }}"
+
+- name: "1.1.2.1.1 | AUDIT | Ensure /tmp is tmpfs or a separate partition"
+  ansible.builtin.assert:
+    that: "'/tmp' in cis_mount_points"
+    fail_msg: "/tmp is not a separate mount. Create a partition for it or enable tmp.mount, then run again."
+    quiet: true
+  register: cis_audit_tmp
+  ignore_errors: true
+
+- name: "1.1.2.2.1 | AUDIT | Ensure /dev/shm is tmpfs or a separate partition"
+  ansible.builtin.assert:
+    that: "'/dev/shm' in cis_mount_points"
+    fail_msg: "/dev/shm is not mounted."
+    quiet: true
+  register: cis_audit_dev_shm
+  ignore_errors: true
+
+# Keeps the existing fstab options and adds the missing ones. For /dev/shm,
+# which RHEL mounts without an fstab line, a new line is added.
+- name: Mount options | Set nodev, nosuid and noexec
+  ansible.posix.mount:
+    path: "{{ item.path }}"
+    src: "{{ cis_entry[0] if cis_entry else cis_live.device }}"
+    fstype: "{{ cis_entry[2] if cis_entry else cis_live.fstype }}"
+    opts: "{{ ((cis_entry[3] if cis_entry else 'defaults').split(',') + item.options) | unique | join(',') }}"
+    state: mounted
+  loop: "{{ cis_partition_options }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.path in cis_mount_points
+  vars:
+    cis_entry: "{{ cis_fstab | selectattr('1', 'equalto', item.path) | first | default([]) }}"
+    cis_live: "{{ ansible_facts.mounts | selectattr('mount', 'equalto', item.path) | first | default({}) }}"
+
+# ===================================================== 1.2 package manager
+- name: "1.2.1.2 | Ensure gpgcheck is configured | Global setting"
+  ansible.builtin.lineinfile:
+    path: /etc/dnf/dnf.conf
+    regexp: '^\s*gpgcheck\s*='
+    line: gpgcheck=1
+    insertafter: '^\[main\]'
+
+- name: Find repo files with gpgcheck turned off
+  ansible.builtin.find:
+    paths: /etc/yum.repos.d
+    patterns: "*.repo"
+    contains: '^\s*gpgcheck\s*=\s*0'
+  register: cis_repos_without_gpg
+
+- name: "1.2.1.2 | Ensure gpgcheck is configured | Repo files"
+  ansible.builtin.replace:
+    path: "{{ item.path }}"
+    regexp: '^(\s*gpgcheck\s*=\s*)0'
+    replace: '\g<1>1'
+  loop: "{{ cis_repos_without_gpg.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+# ===================================================== 1.3 SELinux
+- name: "1.3.1.1 | Ensure SELinux is installed"
+  ansible.builtin.dnf:
+    name: libselinux
+    state: present
+
+- name: Read kernel boot options
+  ansible.builtin.command: grubby --info=ALL
+  register: cis_grubby_info
+  changed_when: false
+  check_mode: false
+
+- name: "1.3.1.2 | Ensure SELinux is not disabled in bootloader configuration"
+  ansible.builtin.command: grubby --update-kernel=ALL --remove-args="selinux=0 enforcing=0"
+  when: cis_grubby_info.stdout is search('(^|\s|")(selinux|enforcing)=0')
+  changed_when: true
+  notify: cis reboot needed
+  vars:
+    cis_skip_means_pass: true
+
+# Level 1 only asks that SELinux is not disabled, so a permissive host stays
+# permissive. Level 2 asks for enforcing.
+- name: "1.3.1.3, 1.3.1.4 | Ensure SELinux policy is configured and the mode is not disabled"
+  ansible.posix.selinux:
+    policy: "{{ cis_selinux_policy }}"
+    state: >-
+      {{ ansible_facts.selinux.config_mode
+         if ansible_facts.selinux.config_mode | default('disabled') in ['enforcing', 'permissive']
+         else 'permissive' }}
+  when: cis_level | int == 1
+  notify: cis reboot needed
+
+- name: "1.3.1.3, 1.3.1.4, 1.3.1.5 | Ensure SELinux policy is configured and the mode is enforcing"
+  ansible.posix.selinux:
+    policy: "{{ cis_selinux_policy }}"
+    state: enforcing
+  when: cis_level | int >= 2
+  notify: cis reboot needed
+
+- name: "1.3.1.7 | Ensure the MCS Translation Service (mcstrans) is not installed"
+  ansible.builtin.dnf:
+    name: mcstrans
+    state: absent
+
+- name: "1.3.1.8 | Ensure SETroubleshoot is not installed"
+  ansible.builtin.dnf:
+    name: setroubleshoot
+    state: absent
+
+# ===================================================== 1.4 bootloader
+- name: Look for GRUB config files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /boot/grub2/grub.cfg
+    - /boot/grub2/grubenv
+    - /boot/grub2/user.cfg
+  register: cis_grub_files
+
+- name: "1.4.2 | Ensure access to bootloader config is configured"
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    owner: root
+    group: root
+    mode: "u-x,go-rwx"
+  loop: "{{ cis_grub_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+
+# ===================================================== 1.5 process hardening
+- name: Process hardening | Kernel settings
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/60-cis-kernel.conf
+    state: present
+    reload: true
+  loop: "{{ cis_kernel_sysctl }}"
+  loop_control:
+    label: "{{ item.cis_id }} {{ item.name }}"
+  when: cis_level | int >= item.level | int
+
+- name: "1.5.8 | Ensure core file size is configured"
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/60-cis-core.conf
+    content: |
+      # Managed by Ansible (CIS 1.5.8)
+      * hard core 0
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: "1.5.9 | Ensure systemd-coredump ProcessSizeMax is configured"
+  community.general.ini_file:
+    path: /etc/systemd/coredump.conf.d/60-cis.conf
+    section: Coredump
+    option: ProcessSizeMax
+    value: "0"
+    no_extra_spaces: true
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: "1.5.10 | Ensure systemd-coredump Storage is configured"
+  community.general.ini_file:
+    path: /etc/systemd/coredump.conf.d/60-cis.conf
+    section: Coredump
+    option: Storage
+    value: none
+    no_extra_spaces: true
+    owner: root
+    group: root
+    mode: "0644"
+
+# ===================================================== 1.6 crypto policy
+- name: Read the current crypto policy
+  ansible.builtin.command: update-crypto-policies --show
+  register: cis_crypto_current
+  changed_when: false
+  check_mode: false
+
+- name: "1.6.1 | Ensure system wide crypto policy is not legacy"
+  ansible.builtin.command: "update-crypto-policies --set {{ cis_crypto_policy }}"
+  when: cis_crypto_current.stdout is match('LEGACY')
+  changed_when: true
+  notify: cis reboot needed
+  vars:
+    cis_skip_means_pass: true
+
+# ===================================================== 1.7 banners
+- name: Banners | Set login banners and their permissions
+  ansible.builtin.copy:
+    dest: "{{ item.path }}"
+    content: "{{ cis_login_banner }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { cis_id: "1.7.1, 1.7.4", cis_title: "Ensure /etc/motd and access to it are configured", path: /etc/motd }
+    - { cis_id: "1.7.2, 1.7.5", cis_title: "Ensure /etc/issue and access to it are configured", path: /etc/issue }
+    - { cis_id: "1.7.3, 1.7.6", cis_title: "Ensure /etc/issue.net and access to it are configured", path: /etc/issue.net }
+  loop_control:
+    label: "{{ item.path }}"

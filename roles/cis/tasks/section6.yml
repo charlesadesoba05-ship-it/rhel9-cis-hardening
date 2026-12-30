@@ -1,0 +1,278 @@
+---
+# ===================================================== 6.1.1 journald
+- name: "6.1.1.1 | Ensure journald service is active"
+  ansible.builtin.systemd_service:
+    name: systemd-journald
+    state: started
+
+- name: Journald | Settings in a drop-in file
+  community.general.ini_file:
+    path: /etc/systemd/journald.conf.d/60-cis.conf
+    section: Journal
+    option: "{{ item.key }}"
+    value: "{{ item.value }}"
+    no_extra_spaces: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ cis_journald_settings }}"
+  loop_control:
+    label: "{{ item.cis_id }} {{ item.key }}"
+  when: cis_level | int >= item.level | int
+  notify: cis restart journald
+
+# ===================================================== 6.1.2 rsyslog
+- name: "6.1.2.1 | Ensure rsyslog is installed"
+  ansible.builtin.dnf:
+    name: rsyslog
+    state: present
+
+- name: "6.1.2.2 | Ensure rsyslog service is enabled and active"
+  ansible.builtin.systemd_service:
+    name: rsyslog
+    enabled: true
+    state: started
+  when: not ansible_check_mode or 'rsyslog.service' in cis_existing_units
+
+- name: "6.1.2.3 | Ensure rsyslog log file creation mode is configured"
+  ansible.builtin.copy:
+    dest: /etc/rsyslog.d/00-cis-filemode.conf
+    content: |
+      # Managed by Ansible (CIS 6.1.2.3)
+      $FileCreateMode {{ cis_rsyslog_file_create_mode }}
+    owner: root
+    group: root
+    mode: "0640"
+  when: not ansible_check_mode or 'rsyslog.service' in cis_existing_units
+  notify: cis restart rsyslog
+
+- name: Look for rsyslog listening for remote logs
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -rhsE
+      - '^\s*(module\(load="?im(tcp|udp)"?|\$ModLoad\s+im(tcp|udp)|input\(type="?im(tcp|udp)|\$(InputTCPServerRun|UDPServerRun))'
+      - /etc/rsyslog.conf
+      - /etc/rsyslog.d/
+  register: cis_rsyslog_listen
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "6.1.2.7 | AUDIT | Ensure rsyslog is not configured as a log server"
+  ansible.builtin.assert:
+    that: cis_rsyslog_listen.stdout | length == 0
+    fail_msg: "rsyslog accepts remote logs: {{ cis_rsyslog_listen.stdout_lines | join(' / ') }}"
+    quiet: true
+  register: cis_audit_rsyslog_server
+  ignore_errors: true
+
+# ===================================================== 6.2 auditd (Level 2)
+- name: Auditd (Level 2)
+  when: cis_level | int >= 2
+  block:
+    - name: "6.2.1.1 | Ensure auditd packages are installed"
+      ansible.builtin.dnf:
+        name: [audit, audit-libs]
+        state: present
+
+    - name: Read kernel boot options for auditd
+      ansible.builtin.command: grubby --info=ALL
+      register: cis_grubby_audit
+      changed_when: false
+      check_mode: false
+
+    - name: Audit | Kernel boot options
+      ansible.builtin.command: "grubby --update-kernel=ALL --args={{ item.arg }}"
+      loop:
+        - { cis_id: "6.2.1.2", cis_title: "Ensure auditing for processes that start prior to auditd is enabled", arg: "audit=1" }
+        - cis_id: "6.2.1.3"
+          cis_title: "Ensure audit_backlog_limit is configured"
+          arg: "audit_backlog_limit={{ cis_audit_backlog_limit }}"
+      loop_control:
+        label: "{{ item.cis_id }} {{ item.arg }}"
+      when: cis_grubby_audit.stdout_lines | select('match', '^args=') | reject('search', '(\s|")' ~ item.arg ~ '(\s|")') | list | length > 0
+      changed_when: true
+      notify: cis reboot needed
+      vars:
+        cis_skip_means_pass: true
+
+    - name: "6.2.1.4 | Ensure auditd service is enabled and active"
+      ansible.builtin.systemd_service:
+        name: auditd
+        enabled: true
+        state: started
+      when: not ansible_check_mode or 'auditd.service' in cis_existing_units
+
+    - name: Audit | Settings in auditd.conf
+      ansible.builtin.lineinfile:
+        path: /etc/audit/auditd.conf
+        regexp: '^\s*#?\s*{{ item.key }}\s*='
+        line: "{{ item.key }} = {{ item.value }}"
+      loop: "{{ cis_auditd_settings }}"
+      loop_control:
+        label: "{{ item.cis_id }} {{ item.key }}"
+      when: not ansible_check_mode or 'auditd.service' in cis_existing_units
+      notify: cis reload auditd
+
+    - name: Find setuid and setgid programs for the privileged command rule
+      ansible.builtin.shell: |
+        set -o pipefail
+        for mount in $(findmnt -n -l -k -it tmpfs,devtmpfs,overlay,proc,sysfs,nfs,nfs4,cifs,squashfs -o TARGET); do
+          find "$mount" -xdev \( -perm -4000 -o -perm -2000 \) -type f 2>/dev/null
+        done | sort -u
+      args:
+        executable: /bin/bash
+      register: cis_privileged_programs
+      changed_when: false
+      check_mode: false
+      when: ansible_facts.architecture == 'x86_64'
+
+    - name: Audit | Rule files
+      ansible.builtin.template:
+        src: audit_rule.rules.j2
+        dest: "/etc/audit/rules.d/{{ item.file }}"
+        owner: root
+        group: root
+        mode: "0640"
+      loop: "{{ cis_audit_rules }}"
+      loop_control:
+        label: "{{ item.cis_id }} {{ item.file }}"
+      when:
+        - ansible_facts.architecture == 'x86_64'
+        - not ansible_check_mode or 'auditd.service' in cis_existing_units
+      notify: cis load audit rules
+
+    - name: Load audit rules now if they changed
+      ansible.builtin.meta: flush_handlers
+
+    - name: Compare the loaded audit rules with the files on disk
+      ansible.builtin.command: augenrules --check
+      register: cis_augenrules_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+
+    - name: "6.2.3.36 | AUDIT | Ensure the running and on disk configuration is the same"
+      ansible.builtin.assert:
+        that: cis_augenrules_check.stdout is search('No change')
+        fail_msg: "Loaded audit rules differ from the files on disk. If -e 2 is set, reboot to load them."
+        quiet: true
+      register: cis_audit_augenrules
+      ignore_errors: true
+      when: not ansible_check_mode
+
+    - name: Find audit log files
+      ansible.builtin.find:
+        paths: /var/log/audit
+      register: cis_audit_logs
+
+    - name: "6.2.4.1 | Ensure the audit log file directory mode is configured"
+      ansible.builtin.file:
+        path: /var/log/audit
+        state: directory
+        mode: "g-w,o-rwx"
+      when: not ansible_check_mode or 'auditd.service' in cis_existing_units
+
+    - name: "6.2.4.2 | Ensure audit log files mode is configured"
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        mode: "u-x,g-wx,o-rwx"
+      loop: "{{ cis_audit_logs.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Find audit config files
+      ansible.builtin.find:
+        paths: [/etc/audit, /etc/audit/rules.d]
+        patterns: "*.conf,*.rules"
+      register: cis_audit_configs
+
+    - name: "6.2.4.5 | Ensure audit configuration files mode is configured"
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        mode: "u-x,g-wx,o-rwx"
+      loop: "{{ cis_audit_configs.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Look for audit tools
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ cis_audit_tools }}"
+      register: cis_audit_tool_stat
+
+    - name: "6.2.4.8 | Ensure audit tools mode is configured"
+      ansible.builtin.file:
+        path: "{{ item.item }}"
+        mode: "go-w"
+      loop: "{{ cis_audit_tool_stat.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat.exists
+      vars:
+        cis_skip_means_pass: true
+
+# ===================================================== 6.3 AIDE
+- name: "6.3.1 | Ensure AIDE is installed"
+  ansible.builtin.dnf:
+    name: aide
+    state: present
+
+- name: Check for an AIDE database
+  ansible.builtin.stat:
+    path: /var/lib/aide/aide.db.gz
+  register: cis_aide_db
+
+- name: "6.3.1 | Ensure AIDE is installed | Build the first database"
+  ansible.builtin.command: /usr/sbin/aide --init
+  args:
+    creates: /var/lib/aide/aide.db.new.gz
+  async: 7200
+  poll: 30
+  when:
+    - cis_aide_init | bool
+    - not cis_aide_db.stat.exists
+  vars:
+    cis_skip_means_pass: true
+
+- name: "6.3.1 | Ensure AIDE is installed | Put the database in place"
+  ansible.builtin.copy:
+    src: /var/lib/aide/aide.db.new.gz
+    dest: /var/lib/aide/aide.db.gz
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - cis_aide_init | bool
+    - not cis_aide_db.stat.exists
+    - not ansible_check_mode
+  vars:
+    cis_skip_means_pass: true
+
+- name: "6.3.2 | Ensure filesystem integrity is regularly checked"
+  ansible.builtin.cron:
+    name: CIS 6.3.2 AIDE check
+    cron_file: cis-aide
+    user: root
+    minute: "{{ cis_aide_check_schedule.minute }}"
+    hour: "{{ cis_aide_check_schedule.hour }}"
+    job: /usr/sbin/aide --check
+  when: not ansible_check_mode or 'crond.service' in cis_existing_units
+
+- name: Check for aide.conf
+  ansible.builtin.stat:
+    path: /etc/aide.conf
+  register: cis_aide_conf
+
+- name: "6.3.3 | Ensure cryptographic mechanisms are used to protect the integrity of audit tools"
+  ansible.builtin.lineinfile:
+    path: /etc/aide.conf
+    regexp: '^{{ item | regex_escape }}\s'
+    line: "{{ item }} p+i+n+u+g+s+b+acl+xattrs+sha512"
+  loop: "{{ cis_audit_tools }}"
+  loop_control:
+    label: "{{ item }}"
+  when: not ansible_check_mode or cis_aide_conf.stat.exists
